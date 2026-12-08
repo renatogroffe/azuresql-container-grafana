@@ -1,0 +1,58 @@
+services:
+  azure-sql:
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
+    container_name: azure-sql-container
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "TestandoSenhaForteAqui123!"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SELECT 1\" >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    ports:
+      - "1433:1433"
+
+  azure-sql-init:
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
+    depends_on:
+      azure-sql:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: "TestandoSenhaForteAqui123!"
+    volumes:
+      - .\01-BaseGeografica.sql:/docker-entrypoint-initdb.d/01-BaseGeografica.sql:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        database_exists=$$(/opt/mssql-tools18/bin/sqlcmd -S azure-sql -U sa -P "$$MSSQL_SA_PASSWORD" -d master -C -b -h -1 -W -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM sys.databases WHERE name = N'BaseGeografica'" | tr -d ' \r\n')
+        if [ "$$database_exists" = "0" ]; then
+          /opt/mssql-tools18/bin/sqlcmd -S azure-sql -U sa -P "$$MSSQL_SA_PASSWORD" -C -b -Q "CREATE DATABASE BaseGeografica"
+        fi
+        table_id=$$(/opt/mssql-tools18/bin/sqlcmd -S azure-sql -U sa -P "$$MSSQL_SA_PASSWORD" -d BaseGeografica -C -b -h -1 -W -Q "SET NOCOUNT ON; SELECT OBJECT_ID(N'dbo.Regioes')" | tr -d ' \r\n')
+        if [ -z "$$table_id" ] || [ "$$table_id" = "NULL" ]; then
+          awk '!/^[[:space:]]*CREATE DATABASE BaseGeografica[[:space:]]*$$/ && !/^[[:space:]]*USE BaseGeografica[[:space:]]*$$/' /docker-entrypoint-initdb.d/01-BaseGeografica.sql > /tmp/BaseGeografica.sql
+          /opt/mssql-tools18/bin/sqlcmd -S azure-sql -U sa -P "$$MSSQL_SA_PASSWORD" -d BaseGeografica -C -b -i /tmp/BaseGeografica.sql
+        else
+          echo "Database BaseGeografica already exists; skipping initialization."
+        fi
+
+  lgtm:
+    image: grafana/otel-lgtm:latest
+    depends_on:
+      azure-sql-init:
+        condition: service_completed_successfully
+    environment:
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      MSSQL_SA_PASSWORD: "TestandoSenhaForteAqui123!"
+    volumes:
+      - .\grafana\provisioning\datasources\azure-sql.yml:/otel-lgtm/grafana/conf/provisioning/datasources/azure-sql.yml:ro
+      - .\grafana\provisioning\dashboards\azure-sql.yml:/otel-lgtm/grafana/conf/provisioning/dashboards/azure-sql.yml:ro
+      - .\grafana\dashboards\microsoft-sql-server.json:/otel-lgtm/grafana/dashboards/microsoft-sql-server.json:ro
+    ports:
+      - "3000:3000"
+      - "4317:4317"
+      - "4318:4318"
